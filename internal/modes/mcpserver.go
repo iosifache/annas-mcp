@@ -38,7 +38,16 @@ func BookSearchTool(ctx context.Context, cc *mcp.ServerSession, params *mcp.Call
 		zap.String("query", params.Arguments.Query),
 	)
 
-	books, err := anna.FindBook(params.Arguments.Query, timeout)
+	opts := &anna.SearchOptions{
+		Content: params.Arguments.Content,
+		Format:  params.Arguments.Format,
+		Lang:    params.Arguments.Language,
+		Sort:    params.Arguments.Sort,
+		Page:    params.Arguments.Page,
+		Acc:     params.Arguments.MemberOnly,
+	}
+
+	books, err := anna.FindBook(params.Arguments.Query, timeout, opts)
 	if err != nil {
 		l.Error("Book search command failed",
 			zap.String("query", params.Arguments.Query),
@@ -95,13 +104,17 @@ func BookDownloadTool(ctx context.Context, cc *mcp.ServerSession, params *mcp.Ca
 
 	title := params.Arguments.Title
 	format := params.Arguments.Format
+	domainIndex := params.Arguments.DomainIndex
+	if domainIndex <= 0 {
+		domainIndex = 10
+	}
 	book := &anna.Book{
 		Hash:   params.Arguments.BookHash,
 		Title:  title,
 		Format: format,
 	}
 
-	err = book.Download(secretKey, downloadPath, timeout)
+	err = book.Download(secretKey, downloadPath, timeout, domainIndex)
 	if err != nil {
 		l.Error("Download command failed",
 			zap.String("bookHash", params.Arguments.BookHash),
@@ -225,7 +238,7 @@ func ArticleDownloadTool(ctx context.Context, cc *mcp.ServerSession, params *mcp
 			Title:  paper.Title,
 			Format: "pdf",
 		}
-		if err := book.Download(env.SecretKey, env.DownloadPath, timeout); err != nil {
+		if err := book.Download(env.SecretKey, env.DownloadPath, timeout, 10); err != nil {
 			l.Warn("Fast download failed, trying SciDB download",
 				zap.String("doi", params.Arguments.DOI),
 				zap.Error(err),
@@ -282,16 +295,23 @@ func StartMCPServer(defaultTimeout time.Duration) {
 	server := mcp.NewServer("annas-mcp", serverVersion, nil)
 
 	server.AddTools(
-		mcp.NewServerTool("book_search", "Search Anna's Archive for books by title, author, or topic. Returns book metadata including MD5 hash for downloading.", BookSearchTool, mcp.Input(
-			mcp.Property("query", mcp.Description("Search query for books (e.g., title, author, topic)")),
-			mcp.Property("timeout_seconds", mcp.Description("Optional HTTP timeout in seconds; defaults to the server timeout")),
-		)),
-		mcp.NewServerTool("book_download", "Download a book by its MD5 hash from search results. Requires ANNAS_SECRET_KEY and ANNAS_DOWNLOAD_PATH environment variables.", BookDownloadTool, mcp.Input(
-			mcp.Property("hash", mcp.Description("MD5 hash of the book to download")),
-			mcp.Property("title", mcp.Description("Book title, used for filename")),
-			mcp.Property("format", mcp.Description("Book format, for example pdf or epub")),
-			mcp.Property("timeout_seconds", mcp.Description("Optional HTTP timeout in seconds; defaults to the server timeout")),
-		)),
+	mcp.NewServerTool("book_search", "Search Anna's Archive for books by title, author, or topic. Returns book metadata including MD5 hash for downloading.", BookSearchTool, mcp.Input(
+		mcp.Property("query", mcp.Description("Search query for books (e.g., title, author, topic)")),
+		mcp.Property("format", mcp.Description("File format filter (epub, pdf, mobi, etc.)")),
+		mcp.Property("language", mcp.Description("Language filter (ISO code: en, de, fr, etc.)")),
+		mcp.Property("content", mcp.Description("Content type: book_any, book_fiction, book_nonfiction")),
+		mcp.Property("sort", mcp.Description("Sort order: relevance, year_desc, size_desc")),
+		mcp.Property("page", mcp.Description("Page number (1-based, default: 1)")),
+		mcp.Property("member_only", mcp.Description("Only show member-accessible results (default: true)")),
+		mcp.Property("timeout_seconds", mcp.Description("Optional HTTP timeout in seconds; defaults to the server timeout")),
+	)),
+	mcp.NewServerTool("book_download", "Download a book by its MD5 hash from search results. Requires ANNAS_SECRET_KEY and ANNAS_DOWNLOAD_PATH environment variables.", BookDownloadTool, mcp.Input(
+		mcp.Property("hash", mcp.Description("MD5 hash of the book to download")),
+		mcp.Property("title", mcp.Description("Book title, used for filename")),
+		mcp.Property("format", mcp.Description("Book format, for example pdf or epub")),
+		mcp.Property("domain_index", mcp.Description("Max domain_index to try for mirror fallback (0-10, default: 10)")),
+		mcp.Property("timeout_seconds", mcp.Description("Optional HTTP timeout in seconds; defaults to the server timeout")),
+	)),
 		mcp.NewServerTool("article_search", "Search for academic articles/papers by DOI or keywords. Auto-detects if input is a DOI (starts with '10.') or a search term. Returns article metadata including DOI and hash.", ArticleSearchTool, mcp.Input(
 			mcp.Property("query", mcp.Description("DOI (e.g., '10.1038/nature12345') or search keywords for articles")),
 			mcp.Property("timeout_seconds", mcp.Description("Optional HTTP timeout in seconds; defaults to the server timeout")),

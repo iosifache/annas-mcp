@@ -33,4 +33,8 @@ func (p *Paper) String() string {
 type fastDownloadResponse struct {
 	DownloadURL string `json:"download_url"`
 	Error       string `json:"error"`
+	AccountFastDownloadInfo struct {
+		DownloadsLeft int `json:"downloads_left"`
+		DownloadsPerDay int `json:"downloads_per_day"`
+	} `json:"account_fast_download_info"`
 }

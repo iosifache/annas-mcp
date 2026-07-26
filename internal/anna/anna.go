@@ -24,9 +24,9 @@ import (
 )
 
 const (
-	AnnasSearchEndpointFormat   = "https://%s/search?q=%s&content=%s"
+	AnnasSearchEndpointBase = "https://%s/search"
 	AnnasSciDBEndpointFormat    = "https://%s/scidb/%s"
-	AnnasDownloadEndpointFormat = "https://%s/dyn/api/fast_download.json?md5=%s&key=%s"
+	AnnasDownloadEndpointFormat = "https://%s/dyn/api/fast_download.json?md5=%s&key=%s&domain_index=%d"
 	DefaultHTTPTimeout          = time.Hour
 	BrowserUserAgent            = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
 )
@@ -35,6 +35,16 @@ var (
 	// Regex to sanitize filenames - removes dangerous characters
 	unsafeFilenameChars = regexp.MustCompile(`[<>:"/\\|?*\x00-\x1f]`)
 )
+
+// Search filter options
+type SearchOptions struct {
+	Content string // "book_any", "book_fiction", "book_nonfiction"
+	Format  string // "epub", "pdf", "mobi", etc.
+	Lang    string // ISO language code: "en", "de", "fr"
+	Sort    string // "relevance", "year_desc", "size_desc"
+	Page    int    // 1-based page number
+	Acc     bool   // if true, add acc=aa_download for member-only results
+}
 
 func extractMetaInformation(meta string) (language, format, size string) {
 	// The meta format may be:
@@ -103,8 +113,52 @@ func sanitizeFilename(filename string) string {
 	return safe
 }
 
-func FindBook(query string, timeout time.Duration) ([]*Book, error) {
+// buildSearchURL constructs the full search URL with all filter parameters
+func buildSearchURL(baseURL, query string, opts *SearchOptions) string {
+	if opts == nil {
+		opts = &SearchOptions{}
+	}
+
+	params := url.Values{}
+	params.Set("q", query)
+	params.Set("page", fmt.Sprintf("%d", opts.Page))
+
+	// Content filter (default: book_any)
+	content := opts.Content
+	if content == "" {
+		content = "book_any"
+	}
+	params.Set("content", content)
+
+	// Format filter
+	if opts.Format != "" {
+		params.Set("ext", opts.Format)
+	}
+
+	// Language filter
+	if opts.Lang != "" {
+		params.Set("lang", opts.Lang)
+	}
+
+	// Sort order
+	if opts.Sort != "" {
+		params.Set("sort", opts.Sort)
+	}
+
+	// Account tier - only show member-accessible results when key is set
+	if opts.Acc {
+		params.Set("acc", "aa_download")
+	}
+
+	return fmt.Sprintf("https://%s/search?%s", baseURL, params.Encode())
+}
+
+func FindBook(query string, timeout time.Duration, opts *SearchOptions) ([]*Book, error) {
 	l := logger.GetLogger()
+
+	if opts == nil {
+		opts = &SearchOptions{}
+	}
 
 	// Use mutex to protect concurrent slice access
 	var bookListMutex sync.Mutex
@@ -143,7 +197,18 @@ func FindBook(query string, timeout time.Duration) ([]*Book, error) {
 	})
 
 	annasBaseURL := env.GetAnnasBaseURL()
-	fullURL := fmt.Sprintf(AnnasSearchEndpointFormat, annasBaseURL, url.QueryEscape(query), "book_any")
+	l.Info("Building search URL",
+		zap.String("baseURL", annasBaseURL),
+		zap.String("query", query),
+		zap.String("opts.Content", opts.Content),
+		zap.String("opts.Format", opts.Format),
+		zap.String("opts.Lang", opts.Lang),
+		zap.Int("opts.Page", opts.Page),
+		zap.Bool("opts.Acc", opts.Acc),
+	)
+	fullURL := buildSearchURL(annasBaseURL, query, opts)
+
+	l.Info("Search URL", zap.String("url", fullURL))
 
 	if err := c.Visit(fullURL); err != nil {
 		l.Error("Failed to visit search URL", zap.String("url", fullURL), zap.Error(err))
@@ -261,7 +326,7 @@ func FindArticle(query string, timeout time.Duration) ([]*Paper, error) {
 	})
 
 	annasBaseURL := env.GetAnnasBaseURL()
-	fullURL := fmt.Sprintf(AnnasSearchEndpointFormat, annasBaseURL, url.QueryEscape(query), "journal")
+	fullURL := buildSearchURL(annasBaseURL, query, &SearchOptions{Content: "journal"})
 
 	if err := c.Visit(fullURL); err != nil {
 		l.Error("Failed to visit article search URL", zap.String("url", fullURL), zap.Error(err))
@@ -337,8 +402,12 @@ func FindArticle(query string, timeout time.Duration) ([]*Paper, error) {
 	return paperListParsed, nil
 }
 
-func (b *Book) Download(secretKey, folderPath string, timeout time.Duration) error {
+func (b *Book) Download(secretKey, folderPath string, timeout time.Duration, maxDomainIndex int) error {
 	l := logger.GetLogger()
+
+	if maxDomainIndex <= 0 {
+		maxDomainIndex = 10 // default: try domain_index 0-10
+	}
 
 	annasBaseURL := env.GetAnnasBaseURL()
 
@@ -347,107 +416,129 @@ func (b *Book) Download(secretKey, folderPath string, timeout time.Duration) err
 		Timeout: timeout,
 	}
 
-	// First API call: get download URL
-	apiURL := fmt.Sprintf(AnnasDownloadEndpointFormat, annasBaseURL, b.Hash, secretKey)
+	// Try each domain_index until we get a valid download URL
+	for domainIndex := 0; domainIndex <= maxDomainIndex; domainIndex++ {
+		// First API call: get download URL
+		apiURL := fmt.Sprintf(AnnasDownloadEndpointFormat, annasBaseURL, b.Hash, secretKey, domainIndex)
 
-	l.Info("Fetching download URL", zap.String("hash", b.Hash))
+		l.Info("Fetching download URL", zap.String("hash", b.Hash), zap.Int("domainIndex", domainIndex))
 
-	resp, err := client.Get(apiURL)
-	if err != nil {
-		return fmt.Errorf("failed to fetch download URL: %w", err)
-	}
-	defer resp.Body.Close()
-
-	// Validate HTTP status code
-	if resp.StatusCode != http.StatusOK {
-		body, readErr := io.ReadAll(io.LimitReader(resp.Body, 512))
-		if readErr != nil {
-			return fmt.Errorf("API request failed with status %d: %s", resp.StatusCode, resp.Status)
+		resp, err := client.Get(apiURL)
+		if err != nil {
+			l.Warn("API request failed for domain_index",
+				zap.Int("domainIndex", domainIndex),
+				zap.Error(err),
+			)
+			continue
 		}
-		return fmt.Errorf("API request failed with status %d: %s (body: %s)", resp.StatusCode, resp.Status, string(body))
-	}
 
-	var apiResp fastDownloadResponse
-	if err := json.NewDecoder(resp.Body).Decode(&apiResp); err != nil {
-		return fmt.Errorf("failed to decode API response: %w", err)
-	}
-
-	if apiResp.DownloadURL == "" {
-		if apiResp.Error != "" {
-			return fmt.Errorf("API error: %s", apiResp.Error)
+		// Validate HTTP status code
+		if resp.StatusCode != http.StatusOK {
+			resp.Body.Close()
+			l.Warn("API returned non-OK status for domain_index",
+				zap.Int("domainIndex", domainIndex),
+				zap.Int("statusCode", resp.StatusCode),
+			)
+			continue
 		}
-		return errors.New("API returned empty download URL")
-	}
 
-	// Second API call: download the file
-	l.Info("Downloading file", zap.String("url", apiResp.DownloadURL))
+		var apiResp fastDownloadResponse
+		if err := json.NewDecoder(resp.Body).Decode(&apiResp); err != nil {
+			resp.Body.Close()
+			l.Warn("Failed to decode API response for domain_index",
+				zap.Int("domainIndex", domainIndex),
+				zap.Error(err),
+			)
+			continue
+		}
+		resp.Body.Close()
 
-	downloadResp, err := client.Get(apiResp.DownloadURL)
-	if err != nil {
-		return fmt.Errorf("failed to download file: %w", err)
-	}
-	defer downloadResp.Body.Close()
+		if apiResp.DownloadURL != "" {
+			// Found a working download URL
+			l.Info("Found working download URL", zap.Int("domainIndex", domainIndex))
 
-	// Validate download status code
-	if downloadResp.StatusCode != http.StatusOK {
-		return fmt.Errorf("download failed with status %d: %s", downloadResp.StatusCode, downloadResp.Status)
-	}
+			// Second API call: download the file
+			l.Info("Downloading file", zap.String("url", apiResp.DownloadURL))
 
-	// Sanitize filename to prevent path traversal and invalid characters
-	safeTitle := sanitizeFilename(b.Title)
-	if safeTitle == "" {
-		safeTitle = "untitled"
-	}
-
-	format := strings.ToLower(b.Format)
-	if format == "" {
-		format = "bin"
-	}
-
-	filename := safeTitle + "." + format
-	filePath := filepath.Join(folderPath, filename)
-
-	l.Info("Creating file", zap.String("path", filePath))
-
-	// Create the file
-	out, err := os.Create(filePath)
-	if err != nil {
-		return fmt.Errorf("failed to create file: %w", err)
-	}
-
-	// Setup cleanup on error
-	success := false
-	defer func() {
-		out.Close()
-		if !success {
-			// Delete partial file on failure
-			if removeErr := os.Remove(filePath); removeErr != nil {
-				l.Warn("Failed to remove partial file",
-					zap.String("path", filePath),
-					zap.Error(removeErr),
-				)
+			downloadResp, err := client.Get(apiResp.DownloadURL)
+			if err != nil {
+				return fmt.Errorf("failed to download file: %w", err)
 			}
+			defer downloadResp.Body.Close()
+
+			// Validate download status code
+			if downloadResp.StatusCode != http.StatusOK {
+				return fmt.Errorf("download failed with status %d: %s", downloadResp.StatusCode, downloadResp.Status)
+			}
+
+			// Sanitize filename to prevent path traversal and invalid characters
+			safeTitle := sanitizeFilename(b.Title)
+			if safeTitle == "" {
+				safeTitle = "untitled"
+			}
+
+			format := strings.ToLower(b.Format)
+			if format == "" {
+				format = "bin"
+			}
+
+			filename := safeTitle + "." + format
+			filePath := filepath.Join(folderPath, filename)
+
+			l.Info("Creating file", zap.String("path", filePath))
+
+			// Create the file
+			out, err := os.Create(filePath)
+			if err != nil {
+				return fmt.Errorf("failed to create file: %w", err)
+			}
+
+			// Setup cleanup on error
+			success := false
+			defer func() {
+				out.Close()
+				if !success {
+					// Delete partial file on failure
+					if removeErr := os.Remove(filePath); removeErr != nil {
+						l.Warn("Failed to remove partial file",
+							zap.String("path", filePath),
+							zap.Error(removeErr),
+						)
+					}
+				}
+			}()
+
+			// Copy the downloaded content
+			written, err := io.Copy(out, downloadResp.Body)
+			if err != nil {
+				return fmt.Errorf("failed to write file (wrote %d bytes): %w", written, err)
+			}
+
+			// Sync to disk to ensure data is written
+			if err := out.Sync(); err != nil {
+				return fmt.Errorf("failed to sync file to disk: %w", err)
+			}
+
+			success = true
+			l.Info("Download completed successfully",
+				zap.String("path", filePath),
+				zap.Int64("bytes", written),
+				zap.Int("domainIndex", domainIndex),
+			)
+
+			return nil
 		}
-	}()
 
-	// Copy the downloaded content
-	written, err := io.Copy(out, downloadResp.Body)
-	if err != nil {
-		return fmt.Errorf("failed to write file (wrote %d bytes): %w", written, err)
+		// No download URL for this domain_index, try next
+		if apiResp.Error != "" {
+			l.Info("API returned error for domain_index",
+				zap.Int("domainIndex", domainIndex),
+				zap.String("error", apiResp.Error),
+			)
+		}
 	}
 
-	// Sync to disk to ensure data is written
-	if err := out.Sync(); err != nil {
-		return fmt.Errorf("failed to sync file to disk: %w", err)
-	}
-
-	success = true
-	l.Info("Download completed successfully",
-		zap.String("path", filePath),
-		zap.Int64("bytes", written),
-	)
-
-	return nil
+	return errors.New("all domain_index values failed to return a download URL")
 }
 
 func LookupDOI(doi string, timeout time.Duration) (*Paper, error) {

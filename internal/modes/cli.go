@@ -51,12 +51,35 @@ func StartCLI() {
 	bookSearchCmd := &cobra.Command{
 		Use:   "book-search [query]",
 		Short: "Search for books by title, author, or topic",
-		Args:  cobra.ExactArgs(1),
+		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			query := args[0]
+			var query string
+			if len(args) > 0 {
+				query = args[0]
+			} else {
+				// Read query from --query flag if no positional arg
+				query, _ = cmd.Flags().GetString("query")
+			}
 			l.Info("Book search command called", zap.String("query", query))
 
-			books, err := anna.FindBook(query, timeout)
+			// Read filter flags
+			format, _ := cmd.Flags().GetString("format")
+			lang, _ := cmd.Flags().GetString("lang")
+			content, _ := cmd.Flags().GetString("content")
+			sort, _ := cmd.Flags().GetString("sort")
+			page, _ := cmd.Flags().GetInt("page")
+			memberOnly, _ := cmd.Flags().GetBool("member-only")
+
+			opts := &anna.SearchOptions{
+				Content: content,
+				Format:  format,
+				Lang:    lang,
+				Sort:    sort,
+				Page:    page,
+				Acc:     memberOnly,
+			}
+
+			books, err := anna.FindBook(query, timeout, opts)
 			if err != nil {
 				l.Error("Book search command failed",
 					zap.String("query", query),
@@ -86,6 +109,14 @@ func StartCLI() {
 		},
 	}
 
+	// Add search filter flags
+	bookSearchCmd.Flags().String("format", "", "File format filter (epub, pdf, mobi, etc.)")
+	bookSearchCmd.Flags().String("lang", "", "Language filter (ISO code: en, de, fr, etc.)")
+	bookSearchCmd.Flags().String("content", "", "Content type: book_any, book_fiction, book_nonfiction")
+	bookSearchCmd.Flags().String("sort", "", "Sort order: relevance, year_desc, size_desc")
+	bookSearchCmd.Flags().Int("page", 1, "Page number (1-based, default: 1)")
+	bookSearchCmd.Flags().Bool("member-only", true, "Only show member-accessible results (default: true)")
+
 	bookDownloadCmd := &cobra.Command{
 		Use:   "book-download [hash] [filename]",
 		Short: "Download a book by its MD5 hash",
@@ -101,6 +132,9 @@ func StartCLI() {
 			}
 			format := strings.TrimPrefix(ext, ".")
 			title := strings.TrimSuffix(filepath.Base(filename), ext)
+
+			// Read domain-index flag
+			domainIndex, _ := cmd.Flags().GetInt("domain-index")
 
 			l.Info("Download command called",
 				zap.String("bookHash", bookHash),
@@ -121,7 +155,7 @@ func StartCLI() {
 				Format: format,
 			}
 
-			err = book.Download(env.SecretKey, env.DownloadPath, timeout)
+			err = book.Download(env.SecretKey, env.DownloadPath, timeout, domainIndex)
 			if err != nil {
 				l.Error("Download command failed",
 					zap.String("bookHash", bookHash),
@@ -143,6 +177,9 @@ func StartCLI() {
 			return nil
 		},
 	}
+
+	// Add download flags
+	bookDownloadCmd.Flags().Int("domain-index", 10, "Max domain_index to try for mirror fallback (0-10, default: 10)")
 
 	articleSearchCmd := &cobra.Command{
 		Use:   "article-search [query]",
@@ -238,7 +275,7 @@ func StartCLI() {
 					Title:  paper.Title,
 					Format: "pdf",
 				}
-				if err := book.Download(env.SecretKey, env.DownloadPath, timeout); err == nil {
+				if err := book.Download(env.SecretKey, env.DownloadPath, timeout, 10); err == nil {
 					fmt.Printf("Article downloaded successfully to: %s\n", env.DownloadPath)
 					l.Info("Article downloaded via fast download",
 						zap.String("doi", doi),

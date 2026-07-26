@@ -25,7 +25,7 @@ func init() {
 		logger, err = zap.NewProduction()
 	} else {
 		config := zap.NewDevelopmentConfig()
-		config.Level = zap.NewAtomicLevelAt(zap.WarnLevel)
+		config.Level = zap.NewAtomicLevelAt(zap.InfoLevel)
 		logger, err = config.Build()
 	}
 	
