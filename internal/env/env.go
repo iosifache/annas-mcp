@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/iosifache/annas-mcp/internal/logger"
 	"github.com/iosifache/annas-mcp/internal/mirror"
@@ -28,9 +29,22 @@ var (
 	resolvedAnnasBaseURL   string
 	resolveAnnasBaseURLErr error
 	resolveAnnasBaseURL    = defaultResolveAnnasBaseURL
+	testAnnasBaseURL       string
 )
 
+func SetTestAnnasBaseURL(url string) {
+	testAnnasBaseURL = url
+}
+
+func ClearTestAnnasBaseURL() {
+	testAnnasBaseURL = ""
+}
+
 func GetAnnasBaseURL() string {
+	if testAnnasBaseURL != "" {
+		return testAnnasBaseURL
+	}
+
 	l := logger.GetLogger()
 
 	fallbackBaseURL := normalizeBaseURL(os.Getenv("ANNAS_BASE_URL"))
@@ -96,8 +110,10 @@ func GetEnv() (*Env, error) {
 
 func defaultResolveAnnasBaseURL() (string, error) {
 	fallbackBaseURL := normalizeBaseURL(os.Getenv("ANNAS_BASE_URL"))
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
 	resolver := mirror.NewResolver(nil, mirror.DefaultStatusPageURL, nil)
-	return resolver.Resolve(context.Background(), mirror.ResolveOptions{FallbackBaseURL: fallbackBaseURL})
+	return resolver.Resolve(ctx, mirror.ResolveOptions{FallbackBaseURL: fallbackBaseURL})
 }
 
 func autoMirrorDiscoveryEnabled() bool {
@@ -117,4 +133,5 @@ func resetResolvedEnvForTests() {
 	resolvedEnvOnce = sync.Once{}
 	resolvedAnnasBaseURL = ""
 	resolveAnnasBaseURLErr = nil
+	testAnnasBaseURL = ""
 }

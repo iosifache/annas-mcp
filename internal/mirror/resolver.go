@@ -21,6 +21,7 @@ const (
 	DefaultStatusPageURL  = "https://open-slum.org/"
 	defaultStatusPageSlug = "slum"
 	defaultProbeTimeout   = 10 * time.Second
+	maxResponseBodySize   = 1 << 20 // 1 MB
 	browserUserAgent      = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
 )
 
@@ -61,6 +62,11 @@ type Resolver struct {
 	client        *http.Client
 	statusPageURL string
 	probe         ProbeFunc
+}
+
+var allowedHosts = map[string]struct{}{
+	"open-slum.org":     {},
+	"www.open-slum.org": {},
 }
 
 type heartbeatEnvelope struct {
@@ -119,6 +125,9 @@ func (c Candidate) Score() CandidateScore {
 		LastStatus:  -1,
 	}
 
+	now := time.Now()
+	recentWindow := 30 * time.Minute
+
 	var pingSum int64
 	for idx, hb := range c.Heartbeats {
 		if idx == len(c.Heartbeats)-1 {
@@ -126,8 +135,12 @@ func (c Candidate) Score() CandidateScore {
 		}
 
 		if hb.Status == 1 {
-			score.SuccessCount++
-			pingSum += hb.Ping
+			t, parseErr := time.Parse("2006-01-02 15:04:05", hb.Timestamp)
+			isRecent := parseErr != nil || now.Sub(t) <= recentWindow
+			if isRecent {
+				score.SuccessCount++
+				pingSum += hb.Ping
+			}
 		}
 	}
 
@@ -246,7 +259,14 @@ func (r *Resolver) defaultProbe(ctx context.Context, baseURL string) error {
 
 	req.Header.Set("User-Agent", browserUserAgent)
 
-	resp, err := r.client.Do(req)
+	probeClient := &http.Client{
+		Timeout: defaultProbeTimeout,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+
+	resp, err := probeClient.Do(req)
 	if err != nil {
 		return err
 	}
@@ -267,7 +287,32 @@ func (r *Resolver) fetch(ctx context.Context, rawURL string) (string, error) {
 
 	req.Header.Set("User-Agent", browserUserAgent)
 
-	resp, err := r.client.Do(req)
+	parsedURL, err := url.Parse(rawURL)
+	if err != nil {
+		return "", err
+	}
+
+	fetchClient := r.client
+	if fetchClient == nil {
+		fetchClient = &http.Client{Timeout: defaultProbeTimeout}
+	}
+	if _, ok := allowedHosts[parsedURL.Host]; ok {
+		fetchClient = &http.Client{
+			Timeout: defaultProbeTimeout,
+			CheckRedirect: func(req *http.Request, via []*http.Request) error {
+				targetHost := req.URL.Host
+				if _, ok := allowedHosts[targetHost]; !ok {
+					return fmt.Errorf("redirect to unauthorized host: %s", targetHost)
+				}
+				if len(via) >= 5 {
+					return errors.New("too many redirects")
+				}
+				return nil
+			},
+		}
+	}
+
+	resp, err := fetchClient.Do(req)
 	if err != nil {
 		return "", err
 	}
@@ -277,7 +322,7 @@ func (r *Resolver) fetch(ctx context.Context, rawURL string) (string, error) {
 		return "", fmt.Errorf("unexpected status %d for %s", resp.StatusCode, rawURL)
 	}
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBodySize))
 	if err != nil {
 		return "", err
 	}
@@ -446,14 +491,34 @@ func buildHeartbeatURL(statusPageURL, slug string) (string, error) {
 
 func findMatchingBracket(input string, start int) int {
 	depth := 0
+	inSingleQuote := false
+	inDoubleQuote := false
 	for idx := start; idx < len(input); idx++ {
-		switch input[idx] {
+		ch := input[idx]
+		switch ch {
+		case '\\':
+			if (inSingleQuote || inDoubleQuote) && idx+1 < len(input) {
+				idx++
+				continue
+			}
+		case '\'':
+			if !inDoubleQuote {
+				inSingleQuote = !inSingleQuote
+			}
+		case '"':
+			if !inSingleQuote {
+				inDoubleQuote = !inDoubleQuote
+			}
 		case '[':
-			depth++
+			if !inSingleQuote && !inDoubleQuote {
+				depth++
+			}
 		case ']':
-			depth--
-			if depth == 0 {
-				return idx
+			if !inSingleQuote && !inDoubleQuote {
+				depth--
+				if depth == 0 {
+					return idx
+				}
 			}
 		}
 	}
@@ -464,6 +529,9 @@ func findMatchingBracket(input string, start int) int {
 func mustAtoi(raw string) int {
 	value := 0
 	for _, ch := range raw {
+		if ch < '0' || ch > '9' {
+			return 0
+		}
 		value = value*10 + int(ch-'0')
 	}
 	return value

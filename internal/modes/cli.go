@@ -115,7 +115,7 @@ func StartCLI() {
 	bookSearchCmd.Flags().String("content", "", "Content type: book_any, book_fiction, book_nonfiction")
 	bookSearchCmd.Flags().String("sort", "", "Sort order: relevance, year_desc, size_desc")
 	bookSearchCmd.Flags().Int("page", 1, "Page number (1-based, default: 1)")
-	bookSearchCmd.Flags().Bool("member-only", true, "Only show member-accessible results (default: true)")
+		bookSearchCmd.Flags().Bool("member-only", false, "Include member-accessible results (default: false)")
 
 	bookDownloadCmd := &cobra.Command{
 		Use:   "book-download [hash] [filename]",

@@ -1,21 +1,19 @@
 package anna
 
 import (
-	"fmt"
-	"net/url"
-
-	"strings"
-	"sync"
-	"time"
-
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"mime"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
+	"sync"
+	"time"
 
 	colly "github.com/gocolly/colly/v2"
 	"github.com/iosifache/annas-mcp/internal/env"
@@ -25,16 +23,18 @@ import (
 
 const (
 	AnnasSearchEndpointBase = "https://%s/search"
-	AnnasSciDBEndpointFormat    = "https://%s/scidb/%s"
-	AnnasDownloadEndpointFormat = "https://%s/dyn/api/fast_download.json?md5=%s&key=%s&domain_index=%d"
-	DefaultHTTPTimeout          = time.Hour
-	BrowserUserAgent            = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+	AnnasSciDBEndpointFormat = "https://%s/scidb/%s"
+	DefaultHTTPTimeout       = time.Hour
+	BrowserUserAgent         = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
 )
 
 var (
-	// Regex to sanitize filenames - removes dangerous characters
 	unsafeFilenameChars = regexp.MustCompile(`[<>:"/\\|?*\x00-\x1f]`)
 )
+
+func getAnnasBaseURL() string {
+	return env.GetAnnasBaseURL()
+}
 
 // Search filter options
 type SearchOptions struct {
@@ -105,9 +105,9 @@ func sanitizeFilename(filename string) string {
 	safe = strings.ReplaceAll(safe, "..", "_")
 	safe = filepath.Base(safe)
 
-	// Limit filename length (255 is typical max, leave room for extension)
-	if len(safe) > 200 {
-		safe = safe[:200]
+	runes := []rune(safe)
+	if len(runes) > 200 {
+		safe = string(runes[:200])
 	}
 
 	return safe
@@ -196,7 +196,7 @@ func FindBook(query string, timeout time.Duration, opts *SearchOptions) ([]*Book
 		)
 	})
 
-	annasBaseURL := env.GetAnnasBaseURL()
+	annasBaseURL := getAnnasBaseURL()
 	l.Info("Building search URL",
 		zap.String("baseURL", annasBaseURL),
 		zap.String("query", query),
@@ -325,7 +325,7 @@ func FindArticle(query string, timeout time.Duration) ([]*Paper, error) {
 		)
 	})
 
-	annasBaseURL := env.GetAnnasBaseURL()
+	annasBaseURL := getAnnasBaseURL()
 	fullURL := buildSearchURL(annasBaseURL, query, &SearchOptions{Content: "journal"})
 
 	if err := c.Visit(fullURL); err != nil {
@@ -406,24 +406,32 @@ func (b *Book) Download(secretKey, folderPath string, timeout time.Duration, max
 	l := logger.GetLogger()
 
 	if maxDomainIndex <= 0 {
-		maxDomainIndex = 10 // default: try domain_index 0-10
+		maxDomainIndex = 10
 	}
 
-	annasBaseURL := env.GetAnnasBaseURL()
+	annasBaseURL := getAnnasBaseURL()
 
-	// Create HTTP client with timeout
 	client := &http.Client{
 		Timeout: timeout,
 	}
 
-	// Try each domain_index until we get a valid download URL
 	for domainIndex := 0; domainIndex <= maxDomainIndex; domainIndex++ {
-		// First API call: get download URL
-		apiURL := fmt.Sprintf(AnnasDownloadEndpointFormat, annasBaseURL, b.Hash, secretKey, domainIndex)
+		baseURL := fmt.Sprintf("https://%s/dyn/api/fast_download.json", annasBaseURL)
 
 		l.Info("Fetching download URL", zap.String("hash", b.Hash), zap.Int("domainIndex", domainIndex))
 
-		resp, err := client.Get(apiURL)
+		req, err := http.NewRequest("POST", baseURL, nil)
+		if err != nil {
+			l.Warn("Failed to create download request", zap.Error(err))
+			continue
+		}
+		req.Header.Set("Authorization", "Bearer "+secretKey)
+		q := req.URL.Query()
+		q.Set("md5", b.Hash)
+		q.Set("domain_index", fmt.Sprintf("%d", domainIndex))
+		req.URL.RawQuery = q.Encode()
+
+		resp, err := client.Do(req)
 		if err != nil {
 			l.Warn("API request failed for domain_index",
 				zap.Int("domainIndex", domainIndex),
@@ -544,7 +552,7 @@ func (b *Book) Download(secretKey, folderPath string, timeout time.Duration, max
 func LookupDOI(doi string, timeout time.Duration) (*Paper, error) {
 	l := logger.GetLogger()
 
-	annasBaseURL := env.GetAnnasBaseURL()
+	annasBaseURL := getAnnasBaseURL()
 
 	paper := &Paper{DOI: doi}
 
@@ -661,7 +669,7 @@ func (p *Paper) Download(folderPath string, timeout time.Duration) error {
 		return errors.New("no download URL available for this paper")
 	}
 
-	annasBaseURL := env.GetAnnasBaseURL()
+	annasBaseURL := getAnnasBaseURL()
 
 	// Construct full download URL
 	downloadURL := p.DownloadURL
