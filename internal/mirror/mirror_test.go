@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -176,6 +177,36 @@ func TestResolveFallsBackWhenStatusPageFails(t *testing.T) {
 
 	if baseURL != "fallback.example" {
 		t.Fatalf("expected fallback.example, got %q", baseURL)
+	}
+}
+
+func TestFetchRejectsOversizedBody(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, strings.Repeat("x", maxResponseBodySize+1))
+	}))
+	defer server.Close()
+
+	resolver := NewResolver(server.Client(), server.URL, nil)
+	if _, err := resolver.fetch(context.Background(), server.URL); err == nil || !strings.Contains(err.Error(), "exceeds") {
+		t.Fatalf("expected oversized body error, got %v", err)
+	}
+}
+
+func TestFetchRejectsCrossHostRedirect(t *testing.T) {
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer target.Close()
+
+	redirect := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Location", target.URL)
+		w.WriteHeader(http.StatusFound)
+	}))
+	defer redirect.Close()
+
+	resolver := NewResolver(redirect.Client(), redirect.URL, nil)
+	if _, err := resolver.fetch(context.Background(), redirect.URL); err == nil || !strings.Contains(err.Error(), "refusing redirect") {
+		t.Fatalf("expected cross-host redirect error, got %v", err)
 	}
 }
 

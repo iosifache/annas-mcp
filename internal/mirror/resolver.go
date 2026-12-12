@@ -21,6 +21,7 @@ const (
 	DefaultStatusPageURL  = "https://open-slum.org/"
 	defaultStatusPageSlug = "slum"
 	defaultProbeTimeout   = 10 * time.Second
+	maxResponseBodySize   = 1 << 20
 	browserUserAgent      = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
 )
 
@@ -246,7 +247,8 @@ func (r *Resolver) defaultProbe(ctx context.Context, baseURL string) error {
 
 	req.Header.Set("User-Agent", browserUserAgent)
 
-	resp, err := r.client.Do(req)
+	client := clientWithoutCrossHostRedirects(r.client, req.URL)
+	resp, err := client.Do(req)
 	if err != nil {
 		return err
 	}
@@ -267,7 +269,8 @@ func (r *Resolver) fetch(ctx context.Context, rawURL string) (string, error) {
 
 	req.Header.Set("User-Agent", browserUserAgent)
 
-	resp, err := r.client.Do(req)
+	client := clientWithoutCrossHostRedirects(r.client, req.URL)
+	resp, err := client.Do(req)
 	if err != nil {
 		return "", err
 	}
@@ -277,12 +280,29 @@ func (r *Resolver) fetch(ctx context.Context, rawURL string) (string, error) {
 		return "", fmt.Errorf("unexpected status %d for %s", resp.StatusCode, rawURL)
 	}
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBodySize+1))
 	if err != nil {
 		return "", err
 	}
+	if len(body) > maxResponseBodySize {
+		return "", fmt.Errorf("response body exceeds %d bytes", maxResponseBodySize)
+	}
 
 	return string(body), nil
+}
+
+func clientWithoutCrossHostRedirects(base *http.Client, origin *url.URL) *http.Client {
+	client := *base
+	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if req.URL.Scheme != "https" || !strings.EqualFold(req.URL.Host, origin.Host) {
+			return fmt.Errorf("refusing redirect to %s", req.URL.Redacted())
+		}
+		if len(via) >= 5 {
+			return errors.New("too many redirects")
+		}
+		return nil
+	}
+	return &client
 }
 
 func parseCandidatesFromAnnaGroup(html string) ([]Candidate, error) {

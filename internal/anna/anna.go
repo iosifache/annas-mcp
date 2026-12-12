@@ -347,12 +347,18 @@ func (b *Book) Download(secretKey, folderPath string, timeout time.Duration) err
 		Timeout: timeout,
 	}
 
-	// First API call: get download URL
-	apiURL := fmt.Sprintf(AnnasDownloadEndpointFormat, annasBaseURL, b.Hash, secretKey)
+	// The official API requires the key in the query string. Keep it out of logs
+	// and reject redirects so it cannot be forwarded to another host.
+	apiURL := fmt.Sprintf(AnnasDownloadEndpointFormat, annasBaseURL, url.QueryEscape(b.Hash), url.QueryEscape(secretKey))
+	apiRequest, err := http.NewRequest(http.MethodGet, apiURL, nil)
+	if err != nil {
+		return fmt.Errorf("failed to create download URL request: %w", err)
+	}
+	apiClient := clientWithoutCrossHostRedirects(client, apiRequest.URL)
 
 	l.Info("Fetching download URL", zap.String("hash", b.Hash))
 
-	resp, err := client.Get(apiURL)
+	resp, err := apiClient.Do(apiRequest)
 	if err != nil {
 		return fmt.Errorf("failed to fetch download URL: %w", err)
 	}
@@ -368,7 +374,7 @@ func (b *Book) Download(secretKey, folderPath string, timeout time.Duration) err
 	}
 
 	var apiResp fastDownloadResponse
-	if err := json.NewDecoder(resp.Body).Decode(&apiResp); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&apiResp); err != nil {
 		return fmt.Errorf("failed to decode API response: %w", err)
 	}
 
@@ -379,10 +385,21 @@ func (b *Book) Download(secretKey, folderPath string, timeout time.Duration) err
 		return errors.New("API returned empty download URL")
 	}
 
-	// Second API call: download the file
-	l.Info("Downloading file", zap.String("url", apiResp.DownloadURL))
+	// The API-provided download URL is external input. Require HTTPS and keep
+	// redirects on the same host to prevent redirect-based SSRF.
+	downloadURL, err := url.Parse(apiResp.DownloadURL)
+	if err != nil || downloadURL.Scheme != "https" || downloadURL.Hostname() == "" {
+		return errors.New("API returned an invalid HTTPS download URL")
+	}
+	downloadRequest, err := http.NewRequest(http.MethodGet, downloadURL.String(), nil)
+	if err != nil {
+		return fmt.Errorf("failed to create download request: %w", err)
+	}
+	downloadClient := clientWithoutCrossHostRedirects(client, downloadRequest.URL)
 
-	downloadResp, err := client.Get(apiResp.DownloadURL)
+	l.Info("Downloading file")
+
+	downloadResp, err := downloadClient.Do(downloadRequest)
 	if err != nil {
 		return fmt.Errorf("failed to download file: %w", err)
 	}
@@ -563,6 +580,20 @@ func LookupDOI(doi string, timeout time.Duration) (*Paper, error) {
 	return paper, nil
 }
 
+func clientWithoutCrossHostRedirects(base *http.Client, origin *url.URL) *http.Client {
+	client := *base
+	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if req.URL.Scheme != "https" || !strings.EqualFold(req.URL.Host, origin.Host) {
+			return fmt.Errorf("refusing redirect to %s", req.URL.Redacted())
+		}
+		if len(via) >= 5 {
+			return errors.New("too many redirects")
+		}
+		return nil
+	}
+	return &client
+}
+
 func (p *Paper) Download(folderPath string, timeout time.Duration) error {
 	l := logger.GetLogger()
 
@@ -582,7 +613,7 @@ func (p *Paper) Download(folderPath string, timeout time.Duration) error {
 		Timeout: timeout,
 	}
 
-	l.Info("Downloading paper via SciDB", zap.String("url", downloadURL))
+	l.Info("Downloading paper via SciDB")
 
 	req, err := http.NewRequest("GET", downloadURL, nil)
 	if err != nil {
@@ -590,6 +621,11 @@ func (p *Paper) Download(folderPath string, timeout time.Duration) error {
 	}
 	req.Header.Set("User-Agent", BrowserUserAgent)
 
+	parsedDownloadURL, err := url.Parse(downloadURL)
+	if err != nil || parsedDownloadURL.Scheme != "https" || parsedDownloadURL.Hostname() == "" {
+		return errors.New("invalid HTTPS paper download URL")
+	}
+	client = clientWithoutCrossHostRedirects(client, parsedDownloadURL)
 	resp, err := client.Do(req)
 	if err != nil {
 		return fmt.Errorf("failed to download paper: %w", err)
