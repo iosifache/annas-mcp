@@ -34,6 +34,7 @@ const (
 var (
 	// Regex to sanitize filenames - removes dangerous characters
 	unsafeFilenameChars = regexp.MustCompile(`[<>:"/\\|?*\x00-\x1f]`)
+	validBookFormat     = regexp.MustCompile(`^[a-z0-9]{1,16}$`)
 )
 
 func extractMetaInformation(meta string) (language, format, size string) {
@@ -87,6 +88,34 @@ func extractMetaInformation(meta string) (language, format, size string) {
 }
 
 // sanitizeFilename removes dangerous characters and prevents path traversal
+func normalizeBookFormat(format string) (string, error) {
+	format = strings.ToLower(strings.TrimPrefix(format, "."))
+	if format == "" {
+		return "bin", nil
+	}
+	if !validBookFormat.MatchString(format) {
+		return "", fmt.Errorf("invalid book format %q: use 1-16 ASCII letters or digits", format)
+	}
+	return format, nil
+}
+
+func bookOutputPath(folderPath, title, format string) (string, error) {
+	format, err := normalizeBookFormat(format)
+	if err != nil {
+		return "", err
+	}
+	rootPath, err := filepath.Abs(folderPath)
+	if err != nil {
+		return "", fmt.Errorf("failed to resolve download directory: %w", err)
+	}
+	filePath := filepath.Join(rootPath, title+"."+format)
+	relativePath, err := filepath.Rel(rootPath, filePath)
+	if err != nil || relativePath == ".." || strings.HasPrefix(relativePath, ".."+string(filepath.Separator)) {
+		return "", errors.New("download path escapes the configured directory")
+	}
+	return filePath, nil
+}
+
 func sanitizeFilename(filename string) string {
 	// Replace unsafe characters with underscores
 	safe := unsafeFilenameChars.ReplaceAllString(filename, "_")
@@ -416,18 +445,20 @@ func (b *Book) Download(secretKey, folderPath string, timeout time.Duration) err
 		safeTitle = "untitled"
 	}
 
-	format := strings.ToLower(b.Format)
-	if format == "" {
-		format = "bin"
+	format, err := normalizeBookFormat(b.Format)
+	if err != nil {
+		return err
 	}
 
-	filename := safeTitle + "." + format
-	filePath := filepath.Join(folderPath, filename)
+	filePath, err := bookOutputPath(folderPath, safeTitle, format)
+	if err != nil {
+		return err
+	}
 
 	l.Info("Creating file", zap.String("path", filePath))
 
-	// Create the file
-	out, err := os.Create(filePath)
+	// Create a new file exclusively so an existing symlink cannot redirect the write.
+	out, err := os.OpenFile(filePath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0666)
 	if err != nil {
 		return fmt.Errorf("failed to create file: %w", err)
 	}
