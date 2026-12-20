@@ -63,6 +63,13 @@ func GetAnnasBaseURL() string {
 	return DefaultAnnasBaseURL
 }
 
+func DownloadDirectory() (string, error) {
+	path := os.Getenv("ANNAS_DOWNLOAD_PATH")
+	if !filepath.IsAbs(path) {
+		return "", errors.New("an absolute download directory is required")
+	}
+	return path, nil
+}
 func GetEnv() (*Env, error) {
 	l := logger.GetLogger()
 

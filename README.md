@@ -10,7 +10,9 @@
 
 ## Requirements
 
-Search works without any required environment variables.
+Standalone CLI search does not require configuration. MCP mode requires `ANNAS_SECRET_KEY` and an active Lucky Librarian or higher membership for all four tools. The server signs in and verifies membership before serving MCP. Search does not require a download directory. The account session is held in memory, refreshed after a refusal, and revalidated at least every five minutes of use. The server does not accept browser cookies. Authenticated MCP requests are restricted to the official .gl, .pk and .gd archive hosts.
+
+MCP tools use neutral descriptions. Results may identify the provider. The MCP process suppresses stderr diagnostics and withholds responses containing account credentials. Standalone CLI commands retain their normal output.
 
 Downloads require:
 

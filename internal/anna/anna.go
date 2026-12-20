@@ -18,7 +18,7 @@ import (
 	"regexp"
 
 	colly "github.com/gocolly/colly/v2"
-	"github.com/iosifache/annas-mcp/internal/env"
+
 	"github.com/iosifache/annas-mcp/internal/logger"
 	"go.uber.org/zap"
 )
@@ -133,6 +133,10 @@ func sanitizeFilename(filename string) string {
 }
 
 func FindBook(query string, timeout time.Duration) ([]*Book, error) {
+	return (*MemberSession)(nil).FindBook(query, timeout)
+}
+
+func (s *MemberSession) FindBook(query string, timeout time.Duration) ([]*Book, error) {
 	l := logger.GetLogger()
 
 	// Use mutex to protect concurrent slice access
@@ -144,7 +148,7 @@ func FindBook(query string, timeout time.Duration) ([]*Book, error) {
 		// Set realistic User-Agent to avoid DDoS-Guard blocking
 		colly.UserAgent(BrowserUserAgent),
 	)
-	c.SetRequestTimeout(timeout)
+	s.configureCollector(c, timeout)
 
 	c.OnHTML("a[href^='/md5/']", func(e *colly.HTMLElement) {
 		// Only process the first link (the cover image link), not the duplicate title link
@@ -171,7 +175,7 @@ func FindBook(query string, timeout time.Duration) ([]*Book, error) {
 		)
 	})
 
-	annasBaseURL := env.GetAnnasBaseURL()
+	annasBaseURL := s.host()
 	fullURL := fmt.Sprintf(AnnasSearchEndpointFormat, annasBaseURL, url.QueryEscape(query), "book_any")
 
 	if err := c.Visit(fullURL); err != nil {
@@ -251,6 +255,10 @@ func FindBook(query string, timeout time.Duration) ([]*Book, error) {
 }
 
 func FindArticle(query string, timeout time.Duration) ([]*Paper, error) {
+	return (*MemberSession)(nil).FindArticle(query, timeout)
+}
+
+func (s *MemberSession) FindArticle(query string, timeout time.Duration) ([]*Paper, error) {
 	l := logger.GetLogger()
 
 	// Use mutex to protect concurrent slice access
@@ -262,7 +270,7 @@ func FindArticle(query string, timeout time.Duration) ([]*Paper, error) {
 		// Set realistic User-Agent to avoid DDoS-Guard blocking
 		colly.UserAgent(BrowserUserAgent),
 	)
-	c.SetRequestTimeout(timeout)
+	s.configureCollector(c, timeout)
 
 	c.OnHTML("a[href^='/md5/']", func(e *colly.HTMLElement) {
 		// Only process the first link (the cover image link), not the duplicate title link
@@ -289,7 +297,7 @@ func FindArticle(query string, timeout time.Duration) ([]*Paper, error) {
 		)
 	})
 
-	annasBaseURL := env.GetAnnasBaseURL()
+	annasBaseURL := s.host()
 	fullURL := fmt.Sprintf(AnnasSearchEndpointFormat, annasBaseURL, url.QueryEscape(query), "journal")
 
 	if err := c.Visit(fullURL); err != nil {
@@ -367,13 +375,24 @@ func FindArticle(query string, timeout time.Duration) ([]*Paper, error) {
 }
 
 func (b *Book) Download(secretKey, folderPath string, timeout time.Duration) error {
+	return (*MemberSession)(nil).downloadBook(b, secretKey, folderPath, timeout)
+}
+
+func (s *MemberSession) SaveBook(b *Book, path string, timeout time.Duration) error {
+	return s.downloadBook(b, s.key, path, timeout)
+}
+func (s *MemberSession) downloadBook(b *Book, secretKey, folderPath string, timeout time.Duration) error {
 	l := logger.GetLogger()
 
-	annasBaseURL := env.GetAnnasBaseURL()
+	annasBaseURL := s.host()
 
 	// Create HTTP client with timeout
 	client := &http.Client{
 		Timeout: timeout,
+	}
+
+	if s != nil {
+		client.Transport = downloadTransport{s}
 	}
 
 	// The official API requires the key in the query string. Keep it out of logs
@@ -389,17 +408,23 @@ func (b *Book) Download(secretKey, folderPath string, timeout time.Duration) err
 
 	resp, err := apiClient.Do(apiRequest)
 	if err != nil {
-		return fmt.Errorf("failed to fetch download URL: %w", err)
+		if s == nil {
+			return fmt.Errorf("failed to fetch download URL: %w", err)
+		}
+		return errors.New("failed to fetch download URL")
 	}
 	defer resp.Body.Close()
 
 	// Validate HTTP status code
 	if resp.StatusCode != http.StatusOK {
-		body, readErr := io.ReadAll(io.LimitReader(resp.Body, 512))
-		if readErr != nil {
-			return fmt.Errorf("API request failed with status %d: %s", resp.StatusCode, resp.Status)
+		if s == nil {
+			body, readErr := io.ReadAll(io.LimitReader(resp.Body, 512))
+			if readErr != nil {
+				return fmt.Errorf("API request failed with status %d: %s", resp.StatusCode, resp.Status)
+			}
+			return fmt.Errorf("API request failed with status %d: %s (body: %s)", resp.StatusCode, resp.Status, string(body))
 		}
-		return fmt.Errorf("API request failed with status %d: %s (body: %s)", resp.StatusCode, resp.Status, string(body))
+		return fmt.Errorf("API request failed with status %d", resp.StatusCode)
 	}
 
 	var apiResp fastDownloadResponse
@@ -499,9 +524,13 @@ func (b *Book) Download(secretKey, folderPath string, timeout time.Duration) err
 }
 
 func LookupDOI(doi string, timeout time.Duration) (*Paper, error) {
+	return (*MemberSession)(nil).LookupDOI(doi, timeout)
+}
+
+func (s *MemberSession) LookupDOI(doi string, timeout time.Duration) (*Paper, error) {
 	l := logger.GetLogger()
 
-	annasBaseURL := env.GetAnnasBaseURL()
+	annasBaseURL := s.host()
 
 	paper := &Paper{DOI: doi}
 
@@ -510,7 +539,7 @@ func LookupDOI(doi string, timeout time.Duration) (*Paper, error) {
 	searchCollector := colly.NewCollector(
 		colly.UserAgent(BrowserUserAgent),
 	)
-	searchCollector.SetRequestTimeout(timeout)
+	s.configureCollector(searchCollector, timeout)
 
 	searchCollector.OnHTML("a[href^='/md5/']", func(e *colly.HTMLElement) {
 		if paper.Hash != "" {
@@ -552,7 +581,7 @@ func LookupDOI(doi string, timeout time.Duration) (*Paper, error) {
 	detailCollector := colly.NewCollector(
 		colly.UserAgent(BrowserUserAgent),
 	)
-	detailCollector.SetRequestTimeout(timeout)
+	s.configureCollector(detailCollector, timeout)
 
 	detailCollector.OnHTML("title", func(e *colly.HTMLElement) {
 		title := e.Text
@@ -601,6 +630,9 @@ func LookupDOI(doi string, timeout time.Duration) (*Paper, error) {
 	l.Info("Fetching paper details", zap.String("url", md5URL))
 
 	if err := detailCollector.Visit(md5URL); err != nil {
+		if s != nil {
+			return nil, err
+		}
 		l.Warn("Failed to visit paper detail page", zap.Error(err))
 		// Non-fatal: we still have the hash for downloading
 	}
@@ -626,13 +658,17 @@ func clientWithoutCrossHostRedirects(base *http.Client, origin *url.URL) *http.C
 }
 
 func (p *Paper) Download(folderPath string, timeout time.Duration) error {
+	return (*MemberSession)(nil).DownloadPaper(p, folderPath, timeout)
+}
+
+func (s *MemberSession) DownloadPaper(p *Paper, folderPath string, timeout time.Duration) error {
 	l := logger.GetLogger()
 
 	if p.DownloadURL == "" {
 		return errors.New("no download URL available for this paper")
 	}
 
-	annasBaseURL := env.GetAnnasBaseURL()
+	annasBaseURL := s.host()
 
 	// Construct full download URL
 	downloadURL := p.DownloadURL
@@ -655,6 +691,9 @@ func (p *Paper) Download(folderPath string, timeout time.Duration) error {
 	parsedDownloadURL, err := url.Parse(downloadURL)
 	if err != nil || parsedDownloadURL.Scheme != "https" || parsedDownloadURL.Hostname() == "" {
 		return errors.New("invalid HTTPS paper download URL")
+	}
+	if s != nil {
+		client.Transport = s
 	}
 	client = clientWithoutCrossHostRedirects(client, parsedDownloadURL)
 	resp, err := client.Do(req)

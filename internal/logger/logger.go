@@ -28,11 +28,14 @@ func init() {
 		config.Level = zap.NewAtomicLevelAt(zap.WarnLevel)
 		logger, err = config.Build()
 	}
-	
+
 	if err != nil {
 		log.Fatalf("Failed to initialize zap logger: %v", err)
 	}
 }
+
+// Disable suppresses server diagnostics before command execution.
+func Disable() { logger = zap.NewNop() }
 
 func GetLogger() *zap.Logger {
 	return logger

@@ -3,6 +3,8 @@ package modes
 import (
 	"context"
 	"fmt"
+	"io"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -20,10 +22,6 @@ import (
 func StartCLI() {
 	l := logger.GetLogger()
 	defer l.Sync()
-
-	if err := godotenv.Load(); err != nil {
-		l.Warn("Error loading .env file", zap.Error(err))
-	}
 
 	timeout := anna.DefaultHTTPTimeout
 
@@ -278,8 +276,7 @@ func StartCLI() {
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			// Exit CLI mode and start MCP server
-			StartMCPServer(timeout)
-			return nil
+			return StartMCPServer(timeout)
 		},
 	}
 
@@ -288,6 +285,25 @@ func StartCLI() {
 	rootCmd.AddCommand(articleSearchCmd)
 	rootCmd.AddCommand(articleDownloadCmd)
 	rootCmd.AddCommand(mcpCmd)
+
+	if command, _, _ := rootCmd.Find(os.Args[1:]); command == mcpCmd {
+		quiet, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
+		if err != nil {
+			os.Exit(1)
+		}
+		// Existing loggers and the Go runtime can retain the original stderr.
+		if err := silenceStderr(quiet); err != nil {
+			os.Exit(1)
+		}
+		os.Stderr = quiet
+		// On Windows SetStdHandle does not retarget the standard logger's
+		// cached writer. HTTP/2 debug traces use that writer for headers.
+		log.SetOutput(io.Discard)
+		logger.Disable()
+	}
+	if err := godotenv.Load(); err != nil {
+		logger.GetLogger().Warn("Error loading .env file", zap.Error(err))
+	}
 
 	if err := fang.Execute(
 		context.Background(),

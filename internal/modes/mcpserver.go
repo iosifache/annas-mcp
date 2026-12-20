@@ -3,6 +3,7 @@ package modes
 import (
 	"context"
 	"fmt"
+	"os"
 	"strings"
 	"time"
 
@@ -14,11 +15,16 @@ import (
 	"go.uber.org/zap"
 )
 
-var defaultMCPTimeout = anna.DefaultHTTPTimeout
+type memberServer struct {
+	session *anna.MemberSession
+	timeout time.Duration
+}
 
-func timeoutFromSeconds(seconds int) (time.Duration, error) {
+func (m *memberServer) authorize(ctx context.Context) error { return m.session.Authorize(ctx) }
+
+func (m *memberServer) timeoutFromSeconds(seconds int) (time.Duration, error) {
 	if seconds == 0 {
-		return defaultMCPTimeout, nil
+		return m.timeout, nil
 	}
 	if seconds < 0 {
 		return 0, fmt.Errorf("timeout_seconds must be greater than zero")
@@ -26,10 +32,13 @@ func timeoutFromSeconds(seconds int) (time.Duration, error) {
 	return time.Duration(seconds) * time.Second, nil
 }
 
-func BookSearchTool(ctx context.Context, cc *mcp.ServerSession, params *mcp.CallToolParamsFor[BookSearchParams]) (*mcp.CallToolResultFor[any], error) {
+func (m *memberServer) BookSearchTool(ctx context.Context, cc *mcp.ServerSession, params *mcp.CallToolParamsFor[BookSearchParams]) (*mcp.CallToolResultFor[any], error) {
+	if err := m.authorize(ctx); err != nil {
+		return nil, err
+	}
 	l := logger.GetLogger()
 
-	timeout, err := timeoutFromSeconds(params.Arguments.TimeoutSeconds)
+	timeout, err := m.timeoutFromSeconds(params.Arguments.TimeoutSeconds)
 	if err != nil {
 		return nil, err
 	}
@@ -38,7 +47,7 @@ func BookSearchTool(ctx context.Context, cc *mcp.ServerSession, params *mcp.Call
 		zap.String("query", params.Arguments.Query),
 	)
 
-	books, err := anna.FindBook(params.Arguments.Query, timeout)
+	books, err := m.session.FindBook(params.Arguments.Query, timeout)
 	if err != nil {
 		l.Error("Book search command failed",
 			zap.String("query", params.Arguments.Query),
@@ -71,10 +80,13 @@ func BookSearchTool(ctx context.Context, cc *mcp.ServerSession, params *mcp.Call
 	}, nil
 }
 
-func BookDownloadTool(ctx context.Context, cc *mcp.ServerSession, params *mcp.CallToolParamsFor[BookDownloadParams]) (*mcp.CallToolResultFor[any], error) {
+func (m *memberServer) BookDownloadTool(ctx context.Context, cc *mcp.ServerSession, params *mcp.CallToolParamsFor[BookDownloadParams]) (*mcp.CallToolResultFor[any], error) {
+	if err := m.authorize(ctx); err != nil {
+		return nil, err
+	}
 	l := logger.GetLogger()
 
-	timeout, err := timeoutFromSeconds(params.Arguments.TimeoutSeconds)
+	timeout, err := m.timeoutFromSeconds(params.Arguments.TimeoutSeconds)
 	if err != nil {
 		return nil, err
 	}
@@ -85,13 +97,11 @@ func BookDownloadTool(ctx context.Context, cc *mcp.ServerSession, params *mcp.Ca
 		zap.String("format", params.Arguments.Format),
 	)
 
-	env, err := env.GetEnv()
+	downloadPath, err := env.DownloadDirectory()
 	if err != nil {
 		l.Error("Failed to get environment variables", zap.Error(err))
 		return nil, err
 	}
-	secretKey := env.SecretKey
-	downloadPath := env.DownloadPath
 
 	title := params.Arguments.Title
 	format := params.Arguments.Format
@@ -101,7 +111,7 @@ func BookDownloadTool(ctx context.Context, cc *mcp.ServerSession, params *mcp.Ca
 		Format: format,
 	}
 
-	err = book.Download(secretKey, downloadPath, timeout)
+	err = m.session.SaveBook(book, downloadPath, timeout)
 	if err != nil {
 		l.Error("Download command failed",
 			zap.String("bookHash", params.Arguments.BookHash),
@@ -123,11 +133,14 @@ func BookDownloadTool(ctx context.Context, cc *mcp.ServerSession, params *mcp.Ca
 	}, nil
 }
 
-func ArticleSearchTool(ctx context.Context, cc *mcp.ServerSession, params *mcp.CallToolParamsFor[ArticleSearchParams]) (*mcp.CallToolResultFor[any], error) {
+func (m *memberServer) ArticleSearchTool(ctx context.Context, cc *mcp.ServerSession, params *mcp.CallToolParamsFor[ArticleSearchParams]) (*mcp.CallToolResultFor[any], error) {
+	if err := m.authorize(ctx); err != nil {
+		return nil, err
+	}
 	l := logger.GetLogger()
 	query := params.Arguments.Query
 
-	timeout, err := timeoutFromSeconds(params.Arguments.TimeoutSeconds)
+	timeout, err := m.timeoutFromSeconds(params.Arguments.TimeoutSeconds)
 	if err != nil {
 		return nil, err
 	}
@@ -139,15 +152,13 @@ func ArticleSearchTool(ctx context.Context, cc *mcp.ServerSession, params *mcp.C
 		// DOI lookup
 		l.Info("Detected DOI format, performing DOI lookup", zap.String("doi", query))
 
-		paper, err := anna.LookupDOI(query, timeout)
+		paper, err := m.session.LookupDOI(query, timeout)
 		if err != nil {
 			l.Error("DOI lookup failed",
 				zap.String("doi", query),
 				zap.Error(err),
 			)
-			return &mcp.CallToolResultFor[any]{
-				Content: []mcp.Content{&mcp.TextContent{Text: "No paper found for DOI: " + query}},
-			}, nil
+			return nil, err
 		}
 
 		l.Info("DOI lookup completed", zap.String("doi", query))
@@ -160,7 +171,7 @@ func ArticleSearchTool(ctx context.Context, cc *mcp.ServerSession, params *mcp.C
 	// Article keyword search
 	l.Info("Performing article keyword search", zap.String("query", query))
 
-	papers, err := anna.FindArticle(query, timeout)
+	papers, err := m.session.FindArticle(query, timeout)
 	if err != nil {
 		l.Error("Article search failed",
 			zap.String("query", query),
@@ -193,23 +204,26 @@ func ArticleSearchTool(ctx context.Context, cc *mcp.ServerSession, params *mcp.C
 	}, nil
 }
 
-func ArticleDownloadTool(ctx context.Context, cc *mcp.ServerSession, params *mcp.CallToolParamsFor[ArticleDownloadParams]) (*mcp.CallToolResultFor[any], error) {
+func (m *memberServer) ArticleDownloadTool(ctx context.Context, cc *mcp.ServerSession, params *mcp.CallToolParamsFor[ArticleDownloadParams]) (*mcp.CallToolResultFor[any], error) {
+	if err := m.authorize(ctx); err != nil {
+		return nil, err
+	}
 	l := logger.GetLogger()
 
-	timeout, err := timeoutFromSeconds(params.Arguments.TimeoutSeconds)
+	timeout, err := m.timeoutFromSeconds(params.Arguments.TimeoutSeconds)
 	if err != nil {
 		return nil, err
 	}
 
 	l.Info("Download paper command called", zap.String("doi", params.Arguments.DOI))
 
-	env, err := env.GetEnv()
+	downloadPath, err := env.DownloadDirectory()
 	if err != nil {
 		l.Error("Failed to get environment variables", zap.Error(err))
 		return nil, err
 	}
 
-	paper, err := anna.LookupDOI(params.Arguments.DOI, timeout)
+	paper, err := m.session.LookupDOI(params.Arguments.DOI, timeout)
 	if err != nil {
 		l.Error("DOI lookup failed for download",
 			zap.String("doi", params.Arguments.DOI),
@@ -219,13 +233,13 @@ func ArticleDownloadTool(ctx context.Context, cc *mcp.ServerSession, params *mcp
 	}
 
 	// Try fast_download API first if we have a hash and secret key
-	if paper.Hash != "" && env.SecretKey != "" {
+	if paper.Hash != "" {
 		book := &anna.Book{
 			Hash:   paper.Hash,
 			Title:  paper.Title,
 			Format: "pdf",
 		}
-		if err := book.Download(env.SecretKey, env.DownloadPath, timeout); err != nil {
+		if err := m.session.SaveBook(book, downloadPath, timeout); err != nil {
 			l.Warn("Fast download failed, trying SciDB download",
 				zap.String("doi", params.Arguments.DOI),
 				zap.Error(err),
@@ -233,18 +247,18 @@ func ArticleDownloadTool(ctx context.Context, cc *mcp.ServerSession, params *mcp
 		} else {
 			l.Info("Paper downloaded via fast download",
 				zap.String("doi", params.Arguments.DOI),
-				zap.String("path", env.DownloadPath),
+				zap.String("path", downloadPath),
 			)
 			return &mcp.CallToolResultFor[any]{
 				Content: []mcp.Content{&mcp.TextContent{
-					Text: "Paper downloaded successfully to path: " + env.DownloadPath,
+					Text: "Paper downloaded successfully to path: " + downloadPath,
 				}},
 			}, nil
 		}
 	}
 
 	// Fall back to SciDB download
-	if err := paper.Download(env.DownloadPath, timeout); err != nil {
+	if err := m.session.DownloadPaper(paper, downloadPath, timeout); err != nil {
 		l.Error("SciDB download failed",
 			zap.String("doi", params.Arguments.DOI),
 			zap.Error(err),
@@ -254,57 +268,57 @@ func ArticleDownloadTool(ctx context.Context, cc *mcp.ServerSession, params *mcp
 
 	l.Info("Paper downloaded via SciDB",
 		zap.String("doi", params.Arguments.DOI),
-		zap.String("path", env.DownloadPath),
+		zap.String("path", downloadPath),
 	)
 
 	return &mcp.CallToolResultFor[any]{
 		Content: []mcp.Content{&mcp.TextContent{
-			Text: "Paper downloaded successfully to path: " + env.DownloadPath,
+			Text: "Paper downloaded successfully to path: " + downloadPath,
 		}},
 	}, nil
 }
 
-func StartMCPServer(defaultTimeout time.Duration) {
-	defaultMCPTimeout = defaultTimeout
+func StartMCPServer(defaultTimeout time.Duration) error {
 
 	l := logger.GetLogger()
 	defer l.Sync()
 
-	annasBaseURL := env.GetAnnasBaseURL()
+	session, err := anna.NewMemberSession(env.GetAnnasBaseURL(), os.Getenv("ANNAS_SECRET_KEY"), defaultTimeout)
+	if err != nil {
+		return err
+	}
+	if err = session.Authorize(context.Background()); err != nil {
+		return err
+	}
+	m := memberServer{session: session, timeout: defaultTimeout}
+	return m.server().Run(context.Background(), credentialTransport{mcp.NewStdioTransport(), session})
+}
+func (m *memberServer) server() *mcp.Server {
+	name := "annas-mcp"
 
 	serverVersion := version.GetVersion()
-	l.Info("Starting MCP server",
-		zap.String("name", "annas-mcp"),
-		zap.String("version", serverVersion),
-		zap.String("annasBaseURL", annasBaseURL),
-	)
-
-	server := mcp.NewServer("annas-mcp", serverVersion, nil)
+	server := mcp.NewServer(name, serverVersion, nil)
 
 	server.AddTools(
-		mcp.NewServerTool("book_search", "Search Anna's Archive for books by title, author, or topic. Returns book metadata including MD5 hash for downloading.", BookSearchTool, mcp.Input(
+		mcp.NewServerTool("book_search", "Search the library catalog for books by title, author, or topic.", m.BookSearchTool, mcp.Input(
 			mcp.Property("query", mcp.Description("Search query for books (e.g., title, author, topic)")),
 			mcp.Property("timeout_seconds", mcp.Description("Optional HTTP timeout in seconds; defaults to the server timeout")),
 		)),
-		mcp.NewServerTool("book_download", "Download a book by its MD5 hash from search results. Requires ANNAS_SECRET_KEY and ANNAS_DOWNLOAD_PATH environment variables.", BookDownloadTool, mcp.Input(
+		mcp.NewServerTool("book_download", "Save a book by the MD5 hash from a search result.", m.BookDownloadTool, mcp.Input(
 			mcp.Property("hash", mcp.Description("MD5 hash of the book to download")),
 			mcp.Property("title", mcp.Description("Book title, used for filename")),
 			mcp.Property("format", mcp.Description("Book format, for example pdf or epub")),
 			mcp.Property("timeout_seconds", mcp.Description("Optional HTTP timeout in seconds; defaults to the server timeout")),
 		)),
-		mcp.NewServerTool("article_search", "Search for academic articles/papers by DOI or keywords. Auto-detects if input is a DOI (starts with '10.') or a search term. Returns article metadata including DOI and hash.", ArticleSearchTool, mcp.Input(
+		mcp.NewServerTool("article_search", "Search articles by DOI or keyword.", m.ArticleSearchTool, mcp.Input(
 			mcp.Property("query", mcp.Description("DOI (e.g., '10.1038/nature12345') or search keywords for articles")),
 			mcp.Property("timeout_seconds", mcp.Description("Optional HTTP timeout in seconds; defaults to the server timeout")),
 		)),
-		mcp.NewServerTool("article_download", "Download an academic article/paper by its DOI. Looks up the paper, then downloads via fast download (if available) or SciDB. Requires ANNAS_DOWNLOAD_PATH environment variable.", ArticleDownloadTool, mcp.Input(
+		mcp.NewServerTool("article_download", "Save an article by DOI.", m.ArticleDownloadTool, mcp.Input(
 			mcp.Property("doi", mcp.Description("DOI of the article to download (e.g., '10.1038/nature12345')")),
 			mcp.Property("timeout_seconds", mcp.Description("Optional HTTP timeout in seconds; defaults to the server timeout")),
 		)),
 	)
 
-	l.Info("MCP server started successfully")
-
-	if err := server.Run(context.Background(), mcp.NewStdioTransport()); err != nil {
-		l.Fatal("MCP server failed", zap.Error(err))
-	}
+	return server
 }
