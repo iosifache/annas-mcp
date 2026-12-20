@@ -1,6 +1,6 @@
 # Anna's Archive MCP Server (and CLI Tool)
 
-[An MCP server](https://modelcontextprotocol.io/introduction) and CLI tool for searching and downloading documents (books and articles) from [Anna's Archive](https://annas-archive.gl), with optional automatic selection of a mirror reported as healthy by [SLUM](https://open-slum.org/).
+[An MCP server](https://modelcontextprotocol.io/introduction) and CLI tool for searching and downloading documents (books and articles) from [Anna's Archive](https://annas-archive.gl), with [provider-neutral MCP configuration](#camo-mode) and optional automatic selection of a mirror reported as healthy by [SLUM](https://open-slum.org/).
 
 > [!NOTE]
 > Notwithstanding prevailing public sentiment regarding Anna's Archive, the platform serves as a comprehensive repository for automated retrieval of documents released under permissive licensing frameworks (including Creative Commons publications and public domain materials). This software does not endorse unauthorized acquisition of copyrighted content and should be regarded solely as a utility. Users are urged to respect the intellectual property rights of authors and acknowledge the considerable effort invested in document creation.
@@ -28,23 +28,28 @@ Downloads require:
 
 Download the appropriate binary from [the GitHub Releases section](https://github.com/iosifache/annas-mcp/releases).
 
-If you plan to use the tool for its MCP server functionality, you need to integrate it into your MCP client. If you are using Claude Desktop, please consider the following example configuration:
+For Claude Desktop, rename the downloaded binary to `digital-library` and replace the example path below with its absolute path. Supply the [required environment variables](#configuration) to the server process separately to keep provider details out of the client configuration.
 
 ```json
-"anna-mcp": {
-    "command": "/Users/iosifache/Downloads/annas-mcp",
-    "args": ["mcp"],
-    "env": {
-        "ANNAS_SECRET_KEY": "feedfacecafebeef",
-        "ANNAS_DOWNLOAD_PATH": "/Users/iosifache/Downloads",
-        "ANNAS_BASE_URL": "annas-archive.gl"
+{
+    "mcpServers": {
+        "digital-library": {
+            "command": "/absolute/path/to/digital-library",
+            "args": ["mcp"]
+        }
     }
 }
 ```
 
 ## Configuration
 
-The tool can be configured with environment variables. These variables can also be stored in an `.env` file in the folder containing the binary.
+The server reads environment variables from its process environment or a `.env` file in its working directory. For example:
+
+```dotenv
+ANNAS_SECRET_KEY=your-secret-key
+ANNAS_DOWNLOAD_PATH=/absolute/path/to/downloads
+ANNAS_BASE_URL=annas-archive.gl
+```
 
 ### Download Environment Variables
 
@@ -73,6 +78,10 @@ annas-mcp --timeout 1h book-download abc123def456 "my-book.pdf"
 ```
 
 For MCP usage, tools accept an optional `timeout_seconds` parameter, for example `3600` for 1 hour.
+
+## Camo mode
+
+Camo mode is always on and keeps Anna’s Archive out of the MCP server name and tool descriptions by using `digital-library` and generic library terminology.
 
 ## Demo
 
