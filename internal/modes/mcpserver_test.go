@@ -133,7 +133,7 @@ func runMemberProcess(t *testing.T, downloads bool) {
 			t.Fatalf("MCP exposed credential %q", marker)
 		}
 	}
-	wants := []string{"Search the library catalog", "Save an article by DOI", "DOI: 10.123/fixture", "library result unavailable"}
+	wants := []string{`"serverInfo":{"name":"digital-library"`, "Search the library catalog", "Save an article by DOI", "DOI: 10.123/fixture", "library result unavailable"}
 	if downloads {
 		wants = append(wants, "Book downloaded successfully", "Paper downloaded successfully")
 	} else if strings.Contains(out.String(), "downloaded successfully") {

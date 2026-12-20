@@ -294,7 +294,7 @@ func StartMCPServer(defaultTimeout time.Duration) error {
 	return m.server().Run(context.Background(), credentialTransport{mcp.NewStdioTransport(), session})
 }
 func (m *memberServer) server() *mcp.Server {
-	name := "annas-mcp"
+	name := "digital-library"
 
 	serverVersion := version.GetVersion()
 	server := mcp.NewServer(name, serverVersion, nil)
