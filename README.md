@@ -5,7 +5,9 @@
 > [!NOTE]
 > Notwithstanding prevailing public sentiment regarding Anna's Archive, the platform serves as a comprehensive repository for automated retrieval of documents released under permissive licensing frameworks (including Creative Commons publications and public domain materials). This software does not endorse unauthorized acquisition of copyrighted content and should be regarded solely as a utility. Users are urged to respect the intellectual property rights of authors and acknowledge the considerable effort invested in document creation.
 
-> [!WARNING]
+> [!CAUTION]
+> Anna’s Archive may shut down permanently after apparent enforcement action left volunteers unable to access its servers and data.
+>
 > Please refer to [Mirror Selection](#mirror-selection) if any of the links lead to a non-functional Anna's Archive server.
 
 ## Requirements
