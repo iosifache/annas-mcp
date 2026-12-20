@@ -14,6 +14,8 @@ Standalone CLI search does not require configuration. MCP mode requires `ANNAS_S
 
 MCP tools use neutral descriptions. Results may identify the provider. The MCP process suppresses stderr diagnostics and withholds responses containing account credentials. Standalone CLI commands retain their normal output.
 
+Downloads are limited to 1 GiB per file and never overwrite existing files. Direct paper downloads use PDF, EPUB, DjVu, or TXT extensions, defaulting to PDF when the format is unknown.
+
 Downloads require:
 
 - [A donation to Anna's Archive](https://annas-archive.gl/donate), which grants JSON API access

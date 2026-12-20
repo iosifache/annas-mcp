@@ -24,11 +24,12 @@ import (
 )
 
 const (
-	AnnasSearchEndpointFormat   = "https://%s/search?q=%s&content=%s"
-	AnnasSciDBEndpointFormat    = "https://%s/scidb/%s"
-	AnnasDownloadEndpointFormat = "https://%s/dyn/api/fast_download.json?md5=%s&key=%s"
-	DefaultHTTPTimeout          = time.Hour
-	BrowserUserAgent            = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+	AnnasSearchEndpointFormat         = "https://%s/search?q=%s&content=%s"
+	AnnasSciDBEndpointFormat          = "https://%s/scidb/%s"
+	AnnasDownloadEndpointFormat       = "https://%s/dyn/api/fast_download.json?md5=%s&key=%s"
+	DefaultHTTPTimeout                = time.Hour
+	maxDownloadBytes            int64 = 1 << 30 // 1 GiB per file
+	BrowserUserAgent                  = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
 )
 
 var (
@@ -470,16 +471,19 @@ func (s *MemberSession) downloadBook(b *Book, secretKey, folderPath string, time
 		safeTitle = "untitled"
 	}
 
-	format, err := normalizeBookFormat(b.Format)
+	return saveDownload(downloadResp, folderPath, safeTitle, b.Format, maxDownloadBytes)
+}
+
+func saveDownload(resp *http.Response, folderPath, title, format string, limit int64) error {
+	if resp.ContentLength > limit {
+		return fmt.Errorf("download exceeds %d byte limit", limit)
+	}
+	filePath, err := bookOutputPath(folderPath, title, format)
 	if err != nil {
 		return err
 	}
 
-	filePath, err := bookOutputPath(folderPath, safeTitle, format)
-	if err != nil {
-		return err
-	}
-
+	l := logger.GetLogger()
 	l.Info("Creating file", zap.String("path", filePath))
 
 	// Create a new file exclusively so an existing symlink cannot redirect the write.
@@ -503,10 +507,14 @@ func (s *MemberSession) downloadBook(b *Book, secretKey, folderPath string, time
 		}
 	}()
 
-	// Copy the downloaded content
-	written, err := io.Copy(out, downloadResp.Body)
+	// Enforce the limit even when Content-Length is missing or inaccurate.
+	written, err := io.Copy(out, io.LimitReader(resp.Body, limit+1))
 	if err != nil {
 		return fmt.Errorf("failed to write file (wrote %d bytes): %w", written, err)
+	}
+
+	if written > limit {
+		return fmt.Errorf("download exceeds %d byte limit", limit)
 	}
 
 	// Sync to disk to ensure data is written
@@ -710,23 +718,6 @@ func (s *MemberSession) DownloadPaper(p *Paper, folderPath string, timeout time.
 		return fmt.Errorf("download failed with status %d: %s (body: %s)", resp.StatusCode, resp.Status, string(body))
 	}
 
-	// Infer file extension from Content-Disposition or Content-Type
-	ext := ".pdf"
-	if cd := resp.Header.Get("Content-Disposition"); cd != "" {
-		if _, params, err := mime.ParseMediaType(cd); err == nil {
-			if fn, ok := params["filename"]; ok {
-				if e := filepath.Ext(fn); e != "" {
-					ext = e
-				}
-			}
-		}
-	} else if ct := resp.Header.Get("Content-Type"); ct != "" {
-		exts, _ := mime.ExtensionsByType(ct)
-		if len(exts) > 0 {
-			ext = exts[0]
-		}
-	}
-
 	// Build filename from title or DOI
 	name := p.Title
 	if name == "" {
@@ -736,45 +727,27 @@ func (s *MemberSession) DownloadPaper(p *Paper, folderPath string, timeout time.
 	if safeName == "" {
 		safeName = "paper"
 	}
-	filename := safeName + ext
-	filePath := filepath.Join(folderPath, filename)
+	return saveDownload(resp, folderPath, safeName, paperFormat(resp.Header), maxDownloadBytes)
+}
 
-	l.Info("Creating file", zap.String("path", filePath))
-
-	out, err := os.Create(filePath)
-	if err != nil {
-		return fmt.Errorf("failed to create file: %w", err)
+func paperFormat(header http.Header) string {
+	_, params, _ := mime.ParseMediaType(header.Get("Content-Disposition"))
+	switch ext := strings.ToLower(filepath.Ext(params["filename"])); ext {
+	case ".pdf", ".epub", ".djvu", ".txt":
+		return ext[1:]
 	}
 
-	success := false
-	defer func() {
-		out.Close()
-		if !success {
-			if removeErr := os.Remove(filePath); removeErr != nil {
-				l.Warn("Failed to remove partial file",
-					zap.String("path", filePath),
-					zap.Error(removeErr),
-				)
-			}
-		}
-	}()
-
-	written, err := io.Copy(out, resp.Body)
-	if err != nil {
-		return fmt.Errorf("failed to write file (wrote %d bytes): %w", written, err)
+	mediaType, _, _ := mime.ParseMediaType(header.Get("Content-Type"))
+	switch mediaType {
+	case "application/epub+zip":
+		return "epub"
+	case "image/vnd.djvu", "image/x-djvu":
+		return "djvu"
+	case "text/plain":
+		return "txt"
+	default:
+		return "pdf"
 	}
-
-	if err := out.Sync(); err != nil {
-		return fmt.Errorf("failed to sync file to disk: %w", err)
-	}
-
-	success = true
-	l.Info("Paper download completed successfully",
-		zap.String("path", filePath),
-		zap.Int64("bytes", written),
-	)
-
-	return nil
 }
 
 func (b *Book) String() string {
